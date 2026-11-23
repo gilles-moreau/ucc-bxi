@@ -123,16 +123,17 @@ typedef struct ucc_tl_ucp_task {
     ucp_sched_h         sched;
     union {
         struct {
-            int                     phase;
-            ucc_knomial_pattern_t   p;
+            int                      phase;
+            ucc_knomial_pattern_t    p;
         } barrier;
         struct {
-            int                     phase;
-            ucc_knomial_pattern_t   p;
-            void                   *scratch;
-            ucc_mc_buffer_header_t *scratch_mc_header;
-            ucc_ee_executor_task_t *etask;
-            ucc_ee_executor_t      *executor;
+            int                      phase;
+            ucc_knomial_pattern_t    p;
+            void                    *scratch;
+            ucc_mc_buffer_header_t  *scratch_mc_header;
+            ucc_ee_executor_task_t **etasks;
+            size_t                   ntasks;
+            ucc_ee_executor_t       *executor;
         } allreduce_kn;
         struct {
             ucc_tl_ucp_allreduce_sw_pipeline          *pipe;
@@ -409,26 +410,30 @@ static inline ucc_status_t ucc_tl_ucp_test(ucc_tl_ucp_task_t *task)
     return UCC_INPROGRESS;
 }
 
-static inline ucc_status_t ucc_tl_ucp_exec_test(ucc_ee_executor_task_t *task)
+static inline ucc_status_t ucc_tl_ucp_exec_test(ucc_ee_executor_task_t **tasks, 
+                                                size_t ntasks)
 {
-    ucc_status_t status;
+    ucc_status_t status = UCC_OK;
 
-    if (task != NULL) {                                                      
-        status = ucc_ee_executor_task_test(task);                            
-        if (status > 0) {                                                      
-            task->status = UCC_INPROGRESS;                               
-            return UCC_INPROGRESS;                                                            
-        }                                                                      
-        ucc_ee_executor_task_finalize(task);                                 
-        task = NULL;                                                         
-        if (ucc_unlikely(status < 0)) {                                        
-            tl_error(UCC_TASK_LIB(task), "error");                             
-            task->status = status;                                       
-            return UCC_ERR_NO_MESSAGE;                                                            
-        }                                                                      
+    for (int i = 0; i < ntasks; i++) {
+        if (tasks[i] != NULL) {                                                      
+            status = ucc_ee_executor_task_test(tasks[i]);
+            if (status > 0) {                                                      
+                tasks[i]->status = UCC_INPROGRESS;
+                status = UCC_INPROGRESS;
+                continue;
+            }                                                                      
+            ucc_ee_executor_task_finalize(tasks[i]);
+            tasks[i] = NULL;
+            if (ucc_unlikely(status < 0)) {
+                tl_error(UCC_TASK_LIB(tasks[i]), "error");
+                tasks[i]->status = status;
+                status = UCC_INPROGRESS;
+            }
+        }
     }
 
-    return UCC_OK;
+    return status;
 }
 
 #define UCC_TL_UCP_TASK_RECV_COMPLETE(_task)                                   \

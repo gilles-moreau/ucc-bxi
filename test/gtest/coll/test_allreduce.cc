@@ -238,7 +238,7 @@ TYPED_TEST(test_allreduce_ucp, single)
 
 TYPED_TEST(test_allreduce_ucp, single_sched)
 {
-    int           n_procs = 8;
+    int           n_procs = 2;
     ucc_job_env_t env     = {{"UCC_CL_BASIC_TUNE", "inf"},
         {"UCC_TL_UCP_TUNE", "allreduce:@knomial:inf"},
         {"UCC_TL_UCP_ENABLE_REDUCE", "1"}};

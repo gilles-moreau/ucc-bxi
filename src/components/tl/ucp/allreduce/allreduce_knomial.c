@@ -13,6 +13,8 @@
 #include "utils/ucc_coll_utils.h"
 #include "components/ec/ucc_ec.h"
 
+#define ALLREDUCE_KNOMIAL_MAX_REDUCE_TASK 16
+
 #define SAVE_STATE(_phase)                                                     \
     do {                                                                       \
         task->allreduce_kn.phase = _phase;                                     \
@@ -38,7 +40,7 @@ void ucc_tl_ucp_allreduce_knomial_progress(ucc_coll_task_t *coll_task)
     void                  *send_buf;
     ptrdiff_t              recv_offset;
     ucc_rank_t             peer;
-    ucc_status_t           status;
+    ucc_status_t           status, status_ee;
     ucc_kn_radix_t         loop_step;
     int                    is_avg;
 
@@ -76,16 +78,18 @@ UCC_KN_PHASE_EXTRA:
         } else {
             status = ucc_dt_reduce(sbuf, scratch, rbuf, count, dt, args, 0, 0,
                                    task->allreduce_kn.executor,
-                                   &task->allreduce_kn.etask);
+                                   &task->allreduce_kn.etasks[task->allreduce_kn.ntasks++]);
             if (ucc_unlikely(status != UCC_OK)) {
                 tl_error(UCC_TASK_LIB(task), "failed to perform dt reduction");
                 task->super.status = status;
                 return;
             }
 UCC_KN_PHASE_EXTRA_REDUCE:
-            EXEC_TASK_TEST(UCC_KN_PHASE_EXTRA_REDUCE,
-                           "failed to perform dt reduction",
-                           task->allreduce_kn.etask);
+            if (!(task->flags & UCC_TL_UCP_TASK_FLAG_SCHEDULED)) {
+                EXEC_TASK_TEST(UCC_KN_PHASE_EXTRA_REDUCE,
+                               "failed to perform dt reduction",
+                               task->allreduce_kn.etasks[task->allreduce_kn.ntasks-1]);
+            }
         }
     }
     while(!ucc_knomial_pattern_loop_done(p)) {
@@ -142,7 +146,7 @@ UCC_KN_PHASE_EXTRA_REDUCE:
                 data_size, dt, args,
                 is_avg ? UCC_EEE_TASK_FLAG_REDUCE_WITH_ALPHA : 0,
                 AVG_ALPHA(task), task->allreduce_kn.executor,
-                &task->allreduce_kn.etask);
+                &task->allreduce_kn.etasks[task->allreduce_kn.ntasks++]);
             if (ucc_unlikely(UCC_OK != status)) {
                 tl_error(UCC_TASK_LIB(task), "failed to perform dt reduction");
                 task->super.status = status;
@@ -152,7 +156,7 @@ UCC_KN_PHASE_REDUCE:
             if (!(task->flags & UCC_TL_UCP_TASK_FLAG_SCHEDULED)) {
                 EXEC_TASK_TEST(UCC_KN_PHASE_REDUCE,
                                "failed to perform dt reduction",
-                               task->allreduce_kn.etask);
+                               task->allreduce_kn.etasks[task->allreduce_kn.ntasks-1]);
             }
         }
         ucc_knomial_pattern_next_iteration(p);
@@ -171,11 +175,10 @@ UCC_KN_PHASE_REDUCE:
     }
 
 UCC_KN_PHASE_PROXY:
-    status = ucc_tl_ucp_test(task);
-    if (task->flags & UCC_TL_UCP_TASK_FLAG_SCHEDULED) {
-        status = ucc_tl_ucp_exec_test(task->allreduce_kn.etask);
-    }
-    if (UCC_INPROGRESS == status) {
+    status    = ucc_tl_ucp_test(task);
+    status_ee = ucc_tl_ucp_exec_test(task->allreduce_kn.etasks, 
+                                     task->allreduce_kn.ntasks);
+    if (UCC_INPROGRESS == status || UCC_INPROGRESS == status_ee) {
         SAVE_STATE(UCC_KN_PHASE_PROXY);
         return;
     }
@@ -281,6 +284,15 @@ ucc_status_t ucc_tl_ucp_allreduce_knomial_init_common(ucc_tl_ucp_task_t *task)
         tl_error(UCC_TASK_LIB(task), "failed to allocate scratch buffer");
         return status;
     }
+
+    task->allreduce_kn.etasks = ucc_malloc(ALLREDUCE_KNOMIAL_MAX_REDUCE_TASK * 
+                                           sizeof(ucc_ee_executor_task_t *), 
+                                           "allreduce knomial etasks");
+    if (task->allreduce_kn.etasks == NULL) {
+        return UCC_ERR_NO_MEMORY;
+    }
+    task->allreduce_kn.ntasks = 0;
+
     return UCC_OK;
 }
 
@@ -293,6 +305,8 @@ ucc_status_t ucc_tl_ucp_allreduce_knomial_finalize(ucc_coll_task_t *coll_task)
     if (ucc_unlikely(global_st != UCC_OK)) {
         tl_error(UCC_TASK_LIB(task), "failed to free scratch buffer");
     }
+
+    ucc_free(task->allreduce_kn.etasks);
 
     st = ucc_tl_ucp_coll_finalize(&task->super);
     if (ucc_unlikely(st != UCC_OK)) {

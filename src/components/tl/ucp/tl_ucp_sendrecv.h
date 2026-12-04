@@ -90,9 +90,8 @@ ucc_tl_ucp_send_common(void *buffer, size_t msglen, ucc_memory_type_t mtype,
         UCP_OP_ATTR_FIELD_CALLBACK | UCP_OP_ATTR_FIELD_DATATYPE |
         UCP_OP_ATTR_FIELD_USER_DATA | UCP_OP_ATTR_FIELD_MEMORY_TYPE;
     if (task->flags & UCC_TL_UCP_TASK_FLAG_SCHEDULED) {
-        req_param.op_attr_mask |= UCP_OP_ATTR_FIELD_SCHEDH |
-            UCP_OP_ATTR_FLAG_OP_OFFLOAD;
-        req_param.schedh = task->sched;
+        req_param.op_attr_mask |= UCP_OP_ATTR_FIELD_SCHED;
+        req_param.sched = task->sched;
     }
     req_param.datatype    = ucp_dt_make_contig(msglen);
     req_param.cb.send     = cb;
@@ -159,9 +158,8 @@ ucc_tl_ucp_recv_common(void *buffer, size_t msglen, ucc_memory_type_t mtype,
         UCP_OP_ATTR_FIELD_CALLBACK | UCP_OP_ATTR_FIELD_DATATYPE |
         UCP_OP_ATTR_FIELD_USER_DATA | UCP_OP_ATTR_FIELD_MEMORY_TYPE;
     if (task->flags & UCC_TL_UCP_TASK_FLAG_SCHEDULED) {
-        req_param.op_attr_mask |= UCP_OP_ATTR_FIELD_SCHEDH |
-            UCP_OP_ATTR_FLAG_OP_OFFLOAD;
-        req_param.schedh = task->sched;
+        req_param.op_attr_mask |= UCP_OP_ATTR_FIELD_SCHED;
+        req_param.sched = task->sched;
 
     }
     status = ucc_tl_ucp_get_ep(team, dest_group_rank, 

@@ -16,13 +16,6 @@ enum {
     UCC_EC_UCP_EXECUTOR_SCHEDULE = UCC_BIT(0)
 };
 
-typedef enum {
-    UCC_EC_UCP_REDUCE_STAGE_ACC,
-    UCC_EC_UCP_REDUCE_STAGE_WRITE_DST,
-    UCC_EC_UCP_REDUCE_STAGE_WAIT,
-    UCC_EC_UCP_REDUCE_STAGE_COMPLETED
-} ucc_ec_ucp_reduce_stage_t;
-
 typedef struct ucc_ec_ucp_executor_task {
     ucc_ee_executor_task_t super;
     size_t                 n_reqs;
@@ -37,10 +30,6 @@ typedef struct ucc_ec_ucp_executor_task {
             ucp_rkey_h                dst_rkey;
             ucp_mem_h                 dst_memh;
             void                     *dst;
-            ucp_rkey_h                acc_rkey;
-            ucp_mem_h                 acc_memh;
-            void                     *acc_buf;
-            ucc_ec_ucp_reduce_stage_t stage;
             ucs_status_ptr_t          flush_req;
         } reduce;
     };

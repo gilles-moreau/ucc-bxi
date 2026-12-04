@@ -246,69 +246,6 @@ free_task:
     return status;
 }
 
-static ucc_status_t ucc_ec_ucp_task_alloc_mem(
-    ucc_tl_ucp_context_t *context, size_t length, ucc_memory_type_t mem_type,
-    ucp_ep_h ep, ucp_mem_h *memh_p, ucp_rkey_h *rkey_p, void **address_p)
-{
-    ucc_status_t         status     = UCC_OK;
-    ucs_status_t         ucs_status = UCS_OK;
-    void                *rkey_buffer;
-    size_t               rkey_buffer_size;
-    ucp_mem_map_params_t params;
-    ucp_mem_h            memh;
-    ucp_rkey_h           rkey;
-    ucp_mem_attr_t       attr = {.field_mask = UCP_MEM_ATTR_FIELD_ADDRESS |
-                                               UCP_MEM_ATTR_FIELD_LENGTH};
-
-    params.field_mask = UCP_MEM_MAP_PARAM_FIELD_ADDRESS |
-                        UCP_MEM_MAP_PARAM_FIELD_LENGTH |
-                        UCP_MEM_MAP_PARAM_FIELD_FLAGS |
-                        UCP_MEM_MAP_PARAM_FIELD_MEMORY_TYPE;
-    params.flags       = UCP_MEM_MAP_ALLOCATE;
-    params.address     = NULL;
-    params.length      = length;
-    params.memory_type = ucc_memtype_to_ucp_memtype[mem_type];
-
-    ucs_status = ucp_mem_map(context->worker.ucp_context, &params, &memh);
-    if (UCS_OK != ucs_status) {
-        ec_error(&ucc_ec_ucp.super, "failed to map reduce address");
-        status = ucs_status_to_ucc_status(ucs_status);
-        goto err;
-    }
-
-    ucs_status = ucp_rkey_pack(context->worker.ucp_context, memh, &rkey_buffer,
-                               &rkey_buffer_size);
-    if (ucs_status != UCS_OK) {
-        ec_error(&ucc_ec_ucp.super, "failed to pack rkey");
-        status = ucs_status_to_ucc_status(ucs_status);
-        goto err_unmap_mem;
-    }
-
-    ucs_status = ucp_ep_rkey_unpack(ep, rkey_buffer, &rkey);
-    if (ucs_status != UCS_OK) {
-        ec_error(&ucc_ec_ucp.super, "failed to unpack rkey");
-        status = ucs_status_to_ucc_status(ucs_status);
-        goto err_release_rkey;
-    }
-
-    ucp_rkey_buffer_release(rkey_buffer);
-
-    ucp_mem_query(memh, &attr);
-
-    *address_p = attr.address;
-    *memh_p    = memh;
-    *rkey_p    = rkey;
-
-    return ucs_status_to_ucc_status(ucs_status);
-
-err_release_rkey:
-    ucp_rkey_buffer_release(rkey_buffer);
-err_unmap_mem:
-    ucp_mem_unmap(context->worker.ucp_context, memh);
-err:
-    return status;
-}
-
 static ucc_status_t ucc_ec_ucp_task_reg_mem(ucc_tl_ucp_context_t *context,
                                             void *address, size_t length,
                                             ucc_memory_type_t mem_type,
@@ -378,29 +315,14 @@ void ucc_ec_ucp_atomic_nbx_callback(void *request, ucs_status_t status,
 
     eee_task->failure |= status;
 
+    ec_debug(&ucc_ec_ucp.super, "UCC: callback src[0]=%d, src[1]=%d, src[2]=%d",
+             ((uint32_t *)eee_task->reduce.dst)[0],
+             ((uint32_t *)eee_task->reduce.dst)[1],
+             ((uint32_t *)eee_task->reduce.dst)[2]);
+
     if (--eee_task->n_reqs == 0) {
-        switch (eee_task->reduce.stage) {
-        case UCC_EC_UCP_REDUCE_STAGE_ACC:
-            eee_task->reduce.stage = UCC_EC_UCP_REDUCE_STAGE_WRITE_DST;
-            break;
-        case UCC_EC_UCP_REDUCE_STAGE_WRITE_DST:
-            break;
-        case UCC_EC_UCP_REDUCE_STAGE_WAIT:
-            ec_debug(&ucc_ec_ucp.super, "after get value dst[0]=%d. dst[1]=%d, dst[2]=%d",
-                     ((uint32_t *)eee_task->reduce.dst)[0],
-                     ((uint32_t *)eee_task->reduce.dst)[1],
-                     ((uint32_t *)eee_task->reduce.dst)[2]);
-            eee_task->reduce.stage = UCC_EC_UCP_REDUCE_STAGE_COMPLETED;
-            eee_task->super.status = eee_task->failure ? UCC_ERR_NO_MESSAGE :
-                                                         UCC_OK;
-            break;
-        case UCC_EC_UCP_REDUCE_STAGE_COMPLETED:
-            break;
-        default:
-            ec_error(&ucc_ec_ucp.super, "UCP: unknown reduce stage.");
-            ucc_assert(0);
-            break;
-        }
+        eee_task->super.status = eee_task->failure ? UCC_ERR_NO_MESSAGE :
+                                                     UCC_OK;
     }
 }
 
@@ -421,29 +343,13 @@ static ucc_status_t ucc_ec_ucp_task_reduce(const ucc_eee_task_reduce_t *task,
 
     ucc_assert(task->n_srcs <= UCC_EE_EXECUTOR_NUM_BUFS);
 
-    /* Allocate accumulate buffer. */
-    status = ucc_ec_ucp_task_alloc_mem(eee->ucp_ctx, eee_task->size,
-                                       eee_task->mem_type, eee->self,
-                                       &eee_task->reduce.acc_memh,
-                                       &eee_task->reduce.acc_rkey,
-                                       &eee_task->reduce.acc_buf);
-    if (status != UCC_OK) {
-        goto err;
-    }
-
-    status = ucc_mc_memset(eee_task->reduce.acc_buf, 0, eee_task->size,
-                           eee_task->mem_type);
-    if (status != UCC_OK) {
-        goto err_release_acc_buf;
-    }
-
     /* Register destination memory. */
     status = ucc_ec_ucp_task_reg_mem(eee->ucp_ctx, task->dst, eee_task->size,
                                      eee_task->mem_type, eee->self,
                                      &eee_task->reduce.dst_memh,
                                      &eee_task->reduce.dst_rkey);
     if (status != UCC_OK) {
-        goto err_release_acc_buf;
+        goto err;
     }
 
     param.op_attr_mask = UCP_OP_ATTR_FIELD_DATATYPE |
@@ -452,26 +358,32 @@ static ucc_status_t ucc_ec_ucp_task_reduce(const ucc_eee_task_reduce_t *task,
                          UCP_OP_ATTR_FIELD_MEMORY_TYPE |
                          UCP_OP_ATTR_FIELD_AMO_TYPE;
     param.op_attr_mask |= (eee->flags & UCC_EC_UCP_EXECUTOR_SCHEDULE) ?
-                              UCP_OP_ATTR_FIELD_SCHEDH :
+                              UCP_OP_ATTR_FIELD_SCHED :
                               0;
     param.datatype    = ucp_dt_make_contig(ucc_dt_size(task->dt));
     param.cb.send     = ucc_ec_ucp_atomic_nbx_callback;
     param.memory_type = ucc_memtype_to_ucp_memtype[eee_task->mem_type];
     param.type        = ucc_type_to_ucp_type[UCC_DT_PREDEFINED_ID(task->dt)];
     param.user_data   = (void *)eee_task;
-    param.schedh      = (ucp_sched_h)eee->super.ee_context;
-
-    /* Set task stage. */
-    eee_task->reduce.stage = UCC_EC_UCP_REDUCE_STAGE_ACC;
+    param.sched       = (ucp_sched_h)eee->super.ee_context;
 
     /* Accumulate data using reduce operation. */
     eee_task->n_reqs = 0;
     for (int i = 0; i < task->n_srcs; i++) {
+        if (task->srcs[i] == eee_task->reduce.dst) {
+            continue;
+        }
+
+        ec_debug(&ucc_ec_ucp.super, "UCC: task src[0]=%d, src[1]=%d, src[2]=%d",
+                 ((uint32_t *)task->srcs[i])[0],
+                 ((uint32_t *)task->srcs[i])[1],
+                 ((uint32_t *)task->srcs[i])[2]);
+
         ucs_status = ucp_atomic_op_nbx(eee_task->self,
                                        ucc_op_to_ucp_op[task->op],
                                        task->srcs[i], task->count,
-                                       (uint64_t)eee_task->reduce.acc_buf,
-                                       eee_task->reduce.acc_rkey, &param);
+                                       (uint64_t)eee_task->reduce.dst,
+                                       eee_task->reduce.dst_rkey, &param);
 
         if (UCS_PTR_IS_ERR(ucs_status)) {
             status = ucs_status_to_ucc_status(UCS_PTR_RAW_STATUS(ucs_status));
@@ -482,94 +394,21 @@ static ucc_status_t ucc_ec_ucp_task_reduce(const ucc_eee_task_reduce_t *task,
         eee_task->n_reqs++;
     }
 
-    /* If the execution is handled by the scheduler, then schedule write to 
-     * destination buffer, otherwise it has to be executed when reduction is 
-     * complete. */
-    if (eee->flags & UCC_EC_UCP_EXECUTOR_SCHEDULE) {
-        /* Write result to destination buffer. */
-        eee_task->n_reqs++;
-        param.op_attr_mask |= UCP_OP_ATTR_FIELD_MEMH;
-        param.memh = eee_task->reduce.dst_memh;
-        ucs_status = ucp_get_nbx(eee_task->self, task->dst, task->count,
-                                 (uint64_t)eee_task->reduce.acc_buf,
-                                 eee_task->reduce.acc_rkey, &param);
-        if (UCS_PTR_IS_ERR(ucs_status)) {
-            status = ucs_status_to_ucc_status(UCS_PTR_RAW_STATUS(ucs_status));
-            goto err_release_dst_buf;
-        }
-        eee_task->reduce.stage = UCC_EC_UCP_REDUCE_STAGE_WAIT;
-    }
-
     return UCC_OK;
 
 err_release_dst_buf:
     ucc_ec_ucp_task_unreg_mem(eee->ucp_ctx, eee_task->reduce.dst_memh,
                               eee_task->reduce.dst_rkey);
-err_release_acc_buf:
-    ucc_ec_ucp_task_unreg_mem(eee->ucp_ctx, eee_task->reduce.acc_memh,
-                              eee_task->reduce.acc_rkey);
 err:
     return status;
 }
 
 ucc_status_t ucc_ucp_executor_task_test(const ucc_ee_executor_task_t *task)
 {
-    ucs_status_ptr_t            ucs_status;
-    ucc_ec_ucp_executor_task_t *eee_task =
-        ucs_derived_of(task, ucc_ec_ucp_executor_task_t);
     ucc_ec_ucp_executor_t *eee = ucc_derived_of(task->eee,
                                                 ucc_ec_ucp_executor_t);
-    ucp_request_param_t    param;
 
     ucp_worker_progress(eee->ucp_ctx->worker.ucp_worker);
-
-    switch (eee_task->reduce.stage) {
-    case UCC_EC_UCP_REDUCE_STAGE_ACC:
-        break;
-    case UCC_EC_UCP_REDUCE_STAGE_WRITE_DST:
-        param.op_attr_mask = UCP_OP_ATTR_FIELD_DATATYPE |
-                             UCP_OP_ATTR_FIELD_CALLBACK |
-                             UCP_OP_ATTR_FIELD_USER_DATA |
-                             UCP_OP_ATTR_FIELD_MEMORY_TYPE |
-                             UCP_OP_ATTR_FLAG_NO_IMM_CMPL;
-        //NOTE: We need to ensure the operation is completed remotely.
-        //      That is why we dont want immediate completion.
-        param.datatype = ucp_dt_make_contig(ucc_dt_size(eee_task->reduce.dt));
-        param.cb.send  = ucc_ec_ucp_atomic_nbx_callback;
-        param.memory_type = ucc_memtype_to_ucp_memtype[eee_task->mem_type];
-        param.type =
-            ucc_type_to_ucp_type[UCC_DT_PREDEFINED_ID(eee_task->reduce.dt)];
-        param.user_data = (void *)eee_task;
-
-        /* Task is completed when all requests are completed. */
-        eee_task->n_reqs++;
-        param.op_attr_mask |= UCP_OP_ATTR_FIELD_MEMH;
-        param.memh = eee_task->reduce.acc_memh;
-        ucs_status = ucp_put_nbx(eee_task->self, eee_task->reduce.acc_buf,
-                                 eee_task->reduce.count,
-                                 (uint64_t)eee_task->reduce.dst,
-                                 eee_task->reduce.dst_rkey, &param);
-
-        if (UCS_PTR_STATUS(ucs_status) != UCS_INPROGRESS) {
-            ec_error(&ucc_ec_ucp.super, "EC UCP: could not write acc result");
-            eee_task->super.status = UCC_ERR_NO_MESSAGE;
-        }
-
-        eee_task->n_reqs++;
-        eee_task->reduce.flush_req = ucp_ep_flush_nbx(eee_task->self, &param);
-        if (eee_task->reduce.flush_req == NULL) {
-            eee_task->reduce.stage = UCC_EC_UCP_REDUCE_STAGE_COMPLETED;
-        } else if (UCS_PTR_IS_ERR(eee_task->reduce.flush_req)) {
-            eee_task->failure |= UCS_PTR_RAW_STATUS(eee_task->reduce.flush_req);
-        } else {
-            eee_task->reduce.stage = UCC_EC_UCP_REDUCE_STAGE_WAIT;
-        }
-
-        break;
-    case UCC_EC_UCP_REDUCE_STAGE_COMPLETED:
-    default:
-        break;
-    }
 
     return task->status;
 }
@@ -585,8 +424,6 @@ ucc_status_t ucc_ucp_executor_task_finalize(ucc_ee_executor_task_t *task)
     switch (task->args.task_type) {
     case UCC_EE_EXECUTOR_TASK_REDUCE:
     case UCC_EE_EXECUTOR_TASK_REDUCE_STRIDED:
-        ucc_ec_ucp_task_unreg_mem(eee->ucp_ctx, ucp_task->reduce.acc_memh,
-                                  ucp_task->reduce.acc_rkey);
         ucc_ec_ucp_task_unreg_mem(eee->ucp_ctx, ucp_task->reduce.dst_memh,
                                   ucp_task->reduce.dst_rkey);
         break;

@@ -199,18 +199,17 @@ ucc_status_t ucc_tl_ucp_allreduce_knomial_start(ucc_coll_task_t *coll_task)
 {
     ucc_tl_ucp_task_t *task      = ucc_derived_of(coll_task, ucc_tl_ucp_task_t);
     ucc_coll_args_t   *coll_args = &TASK_ARGS(task);
-
     ucc_tl_ucp_team_t *team      = TASK_TEAM(task);
     ucc_rank_t         size      = (ucc_rank_t)task->subset.map.ep_num;
     ucc_rank_t         rank      = task->subset.myrank;
     ucc_memory_type_t  mem_type  = TASK_ARGS(task).dst.info.mem_type;
     size_t             count     = TASK_ARGS(task).dst.info.count;
     ucc_datatype_t     dt        = TASK_ARGS(task).dst.info.datatype;
+    void              *rbuf      = TASK_ARGS(task).dst.info.buffer;
     size_t             data_size = count * ucc_dt_size(dt);
     ucc_mrange_uint_t *p         = &team->cfg.allreduce_kn_radix;
     ucc_kn_radix_t     cfg_radix;
     ucc_status_t       status;
-    void                  *sbuf       = coll_args->src.info.buffer;
 
     UCC_TL_UCP_PROFILE_REQUEST_EVENT(coll_task, "ucp_allreduce_kn_start", 0);
     task->allreduce_kn.phase = UCC_KN_PHASE_INIT;
@@ -238,12 +237,12 @@ ucc_status_t ucc_tl_ucp_allreduce_knomial_start(ucc_coll_task_t *coll_task)
         if (status != UCC_OK) {
             return status;
         }
-    }
 
-    ucc_debug("value src[0]=%d, src[1]=%d, src[2]=%d",
-              ((uint32_t *)sbuf)[0],
-              ((uint32_t *)sbuf)[1],
-              ((uint32_t *)sbuf)[2]);
+        status = ucc_mc_memset(rbuf, 0, data_size, mem_type);
+        if (status != UCC_OK) {
+            return status;
+        }
+    }
 
     return ucc_progress_queue_enqueue(UCC_TL_CORE_CTX(team)->pq, &task->super);
 }

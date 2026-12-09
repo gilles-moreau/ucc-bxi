@@ -229,6 +229,7 @@ UCC_CLASS_INIT_FUNC(ucc_tl_ucp_context_t,
     self->worker.ucp_context    = ucp_context;
     self->worker.ucp_worker     = ucp_worker;
     self->worker.worker_address = NULL;
+    self->self                  = NULL;
 
     self->topo_required = (((lib->cfg.use_topo == UCC_TRY ||
                              lib->cfg.use_topo == UCC_AUTO) &&

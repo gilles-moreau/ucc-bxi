@@ -132,15 +132,17 @@ ucc_status_t ucc_ucp_executor_init(const ucc_ee_executor_params_t *params,
         }
     }
 
-    ep_params.field_mask = UCP_EP_PARAM_FIELD_REMOTE_ADDRESS;
-    ep_params.address    = (ucp_address_t *)worker->worker_address;
+    if (eee->ucp_ctx->self == NULL) {
+        ep_params.field_mask = UCP_EP_PARAM_FIELD_REMOTE_ADDRESS;
+        ep_params.address    = (ucp_address_t *)worker->worker_address;
 
-    ucs_status = ucp_ep_create(worker->ucp_worker, &ep_params, &eee->self);
+        ucs_status = ucp_ep_create(worker->ucp_worker, &ep_params, &eee->ucp_ctx->self);
 
-    if (ucc_unlikely(UCS_OK != ucs_status)) {
-        ec_error(&ucc_ec_ucp.super, "ucp returned connect error: %s",
-                 ucs_status_string(ucs_status));
-        return ucs_status_to_ucc_status(ucs_status);
+        if (ucc_unlikely(UCS_OK != ucs_status)) {
+            ec_error(&ucc_ec_ucp.super, "ucp returned connect error: %s",
+                     ucs_status_string(ucs_status));
+            return ucs_status_to_ucc_status(ucs_status);
+        }
     }
 
     eee->super.ee_type = params->ee_type;
@@ -198,7 +200,7 @@ ucc_ucp_executor_task_post(ucc_ee_executor_t                 *executor,
     memcpy(&eee_task->super.args, task_args,
            sizeof(ucc_ee_executor_task_args_t));
 
-    eee_task->self     = eee->self;
+    eee_task->self     = eee->ucp_ctx->self;
     eee_task->failure  = 0;
     eee_task->mem_type = eee->mem_type;
 
@@ -345,7 +347,7 @@ static ucc_status_t ucc_ec_ucp_task_reduce(const ucc_eee_task_reduce_t *task,
 
     /* Register destination memory. */
     status = ucc_ec_ucp_task_reg_mem(eee->ucp_ctx, task->dst, eee_task->size,
-                                     eee_task->mem_type, eee->self,
+                                     eee_task->mem_type, eee->ucp_ctx->self,
                                      &eee_task->reduce.dst_memh,
                                      &eee_task->reduce.dst_rkey);
     if (status != UCC_OK) {
